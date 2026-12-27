@@ -177,13 +177,13 @@ async function renderReadmeInto(app, plugin, component, repo, host) {
   try {
     text = await plugin.fetchReadme(repo);
   } catch (e) {
-    if (!host.isConnected) return;
+    if (!host.isConnected) return false;
     host.empty();
     emptyBlock(host, __nw('这里没有可用的 README。', "No README available here."));
-    return;
+    return false;
   }
 
-  if (!host.isConnected) return;
+  if (!host.isConnected) return false;
   host.empty();
   const markdown = prepareReadmeMarkdown(text, repo);
 
@@ -201,6 +201,26 @@ async function renderReadmeInto(app, plugin, component, repo, host) {
   }
 
   rewriteReadmeLinks(host, repo);
+  return true;
+}
+
+// 按键名排序序列化，用于内容比较：后台刷新后对象引用每次都会变，
+// 只有真正的内容差异才需要重绘详情页。
+function stableStringify(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map(stableStringify).join(',') + ']';
+  }
+  const keys = Object.keys(value).sort();
+  return (
+    '{' +
+    keys
+      .map((key) => JSON.stringify(key) + ':' + stableStringify(value[key]))
+      .join(',') +
+    '}'
+  );
 }
 
 
@@ -2516,11 +2536,16 @@ class PluginsDetailView extends ItemView {
 
   async onClose() {
     this.contentEl.empty();
+    this._readmeCache = null;
   }
 
   async render(options) {
     const refresh = !options || options.refresh !== false;
+    const autoRefresh = !!(options && options.refresh === false);
     const root = this.contentEl;
+    // 后台自动重绘时保留滚动位置，避免页面跳动
+    const scroller = root.closest('.view-content') || root.parentElement;
+    const prevScroll = autoRefresh && scroller ? scroller.scrollTop : 0;
     root.empty();
     root.addClass('dt-detail');
     root.addClass('dt-detail-view');
@@ -2746,7 +2771,6 @@ class PluginsDetailView extends ItemView {
     }
 
     const readmeEl = root.createDiv({ cls: 'dt-detail-readme markdown-rendered' });
-    readmeEl.createDiv({ cls: 'dt-loading', text: __nw('正在加载 README…', "Loading README…") });
 
     const repoPromise =
       marketItem && marketItem.repo
@@ -2758,10 +2782,22 @@ class PluginsDetailView extends ItemView {
       if (!repo) {
         repoEl.setText(__nw('GitHub 仓库地址：未找到', "GitHub repository: not found"));
         readmeEl.remove();
+        if (autoRefresh && scroller) scroller.scrollTop = prevScroll;
         return;
       }
       this.renderRepoLink(repoEl, repo);
-      this.loadReadme(repo, readmeEl);
+      // 同一仓库的 README 已渲染过时直接复用，避免重绘时整块重新加载闪烁
+      const cached = this._readmeCache;
+      if (cached && cached.repo === repo && cached.el && cached.el !== readmeEl) {
+        readmeEl.remove();
+        cached.el.remove();
+        if (footer.parentElement === root) root.insertBefore(cached.el, footer);
+        else root.appendChild(cached.el);
+      } else {
+        this.loadReadme(repo, readmeEl);
+      }
+      // README 复用发生在微任务里，等内容高度稳定后再恢复滚动位置
+      if (autoRefresh && scroller) scroller.scrollTop = prevScroll;
     });
 
     this.loadStats(downloadsEl, updatedEl, repoPromise);
@@ -2771,6 +2807,7 @@ class PluginsDetailView extends ItemView {
       text: __nw('插件市场数据来自 Obsidian 官方 community-plugins.json，README 来自插件仓库。', "Plugin market data comes from Obsidian's official community-plugins.json; READMEs come from plugin repositories.")
     });
 
+    if (autoRefresh && scroller) scroller.scrollTop = prevScroll;
     if (refresh) this.refreshLatest(pluginId, marketItem, marketManifest);
   }
 
@@ -2783,7 +2820,7 @@ class PluginsDetailView extends ItemView {
     const stillHere = () =>
       this.contentEl.isConnected && pluginId === this.pluginId;
     try {
-      let baseline = JSON.stringify([beforeItem || null, beforeManifest || null]);
+      let baseline = stableStringify([beforeItem || null, beforeManifest || null]);
       const repo = beforeItem && beforeItem.repo;
       if (repo) {
         try {
@@ -2793,14 +2830,14 @@ class PluginsDetailView extends ItemView {
         }
         if (!stillHere()) return;
         const manifest = this.plugin.getCachedMarketManifest(repo);
-        const now = JSON.stringify([beforeItem || null, manifest || null]);
+        const now = stableStringify([beforeItem || null, manifest || null]);
         if (now !== baseline) {
           baseline = now;
           this.render({ refresh: false });
         }
       }
 
-      const statsBefore = this.plugin._marketStats;
+      const statsBefore = stableStringify(this.plugin._marketStats);
       await Promise.all([
         this.plugin.getMarket(true).catch(() => null),
         this.plugin.getMarketStats(true).catch(() => null)
@@ -2820,10 +2857,11 @@ class PluginsDetailView extends ItemView {
         }
         if (!stillHere()) return;
       }
+      // 只比较内容：列表 / 统计数据内容未变时不重绘
       if (
-        JSON.stringify([item || null, this.plugin.getCachedMarketManifest(item && item.repo) || null]) !==
+        stableStringify([item || null, this.plugin.getCachedMarketManifest(item && item.repo) || null]) !==
           baseline ||
-        statsBefore !== this.plugin._marketStats
+        stableStringify(this.plugin._marketStats) !== statsBefore
       ) {
         this.render({ refresh: false });
       }
@@ -2883,7 +2921,8 @@ class PluginsDetailView extends ItemView {
   }
 
   async loadReadme(repo, host) {
-    await renderReadmeInto(this.app, this.plugin, this, repo, host);
+    const ok = await renderReadmeInto(this.app, this.plugin, this, repo, host);
+    if (ok && host.isConnected) this._readmeCache = { repo, el: host };
   }
 }
 
@@ -2946,6 +2985,7 @@ class ThemeDetailView extends ItemView {
 
   async onClose() {
     this.contentEl.empty();
+    this._readmeCache = null;
   }
 
   renderRepoLink(host, repo) {
@@ -2962,7 +3002,11 @@ class ThemeDetailView extends ItemView {
 
   async render(options) {
     const refresh = !options || options.refresh !== false;
+    const autoRefresh = !!(options && options.refresh === false);
     const root = this.contentEl;
+    // 后台自动重绘时保留滚动位置，避免页面跳动
+    const scroller = root.closest('.view-content') || root.parentElement;
+    const prevScroll = autoRefresh && scroller ? scroller.scrollTop : 0;
     root.empty();
     root.addClass('dt-detail');
     root.addClass('dt-detail-view');
@@ -3206,8 +3250,19 @@ class ThemeDetailView extends ItemView {
     }
 
     if (repo) {
-      const readmeEl = root.createDiv({ cls: 'dt-detail-readme markdown-rendered' });
-      renderReadmeInto(this.app, this.plugin, this, repo, readmeEl);
+      // 同一仓库的 README 已渲染过时直接复用，避免重绘时整块重新加载闪烁
+      const cached = this._readmeCache;
+      if (cached && cached.repo === repo && cached.el) {
+        cached.el.remove();
+        root.appendChild(cached.el);
+      } else {
+        const readmeEl = root.createDiv({ cls: 'dt-detail-readme markdown-rendered' });
+        renderReadmeInto(this.app, this.plugin, this, repo, readmeEl).then((ok) => {
+          if (ok && readmeEl.isConnected) {
+            this._readmeCache = { repo, el: readmeEl };
+          }
+        });
+      }
     }
 
     const footer = root.createDiv({ cls: 'dt-detail-footer' });
@@ -3215,6 +3270,7 @@ class ThemeDetailView extends ItemView {
       text: __nw('主题数据来自 Obsidian 官方 community-css-themes.json，README 来自主题仓库。', "Theme data comes from Obsidian's official community-css-themes.json; READMEs come from theme repositories.")
     });
 
+    if (autoRefresh && scroller) scroller.scrollTop = prevScroll;
     if (refresh) this.refreshLatest(themeName, repo, entry, manifest);
   }
 
@@ -3227,7 +3283,7 @@ class ThemeDetailView extends ItemView {
     const stillHere = () =>
       this.contentEl.isConnected && themeName === this.themeName;
     try {
-      const before = JSON.stringify([beforeEntry || null, beforeManifest || null]);
+      const before = stableStringify([beforeEntry || null, beforeManifest || null]);
       let repo = beforeRepo;
       if (repo) {
         try {
@@ -3237,15 +3293,15 @@ class ThemeDetailView extends ItemView {
         }
         if (stillHere()) {
           const manifest = this.plugin.getCachedThemeManifest(repo);
-          if (JSON.stringify([beforeEntry || null, manifest || null]) !== before) {
+          if (stableStringify([beforeEntry || null, manifest || null]) !== before) {
             this.render({ refresh: false });
             return;
           }
         }
       }
 
-      const marketBefore = this.plugin._themeMarket;
-      const statsBefore = this.plugin._themeStats;
+      const marketBefore = stableStringify(this.plugin._themeMarket);
+      const statsBefore = stableStringify(this.plugin._themeStats);
       await Promise.all([
         this.plugin.getThemeMarket(true).catch(() => null),
         this.plugin.getThemeStats(true).catch(() => null)
@@ -3268,10 +3324,11 @@ class ThemeDetailView extends ItemView {
         if (!stillHere()) return;
       }
       const manifest = repo ? this.plugin.getCachedThemeManifest(repo) : null;
+      // 只比较内容：列表 / 统计数据内容未变时不重绘
       if (
-        JSON.stringify([entry || null, manifest || null]) !== before ||
-        marketBefore !== this.plugin._themeMarket ||
-        statsBefore !== this.plugin._themeStats
+        stableStringify([entry || null, manifest || null]) !== before ||
+        stableStringify(this.plugin._themeMarket) !== marketBefore ||
+        stableStringify(this.plugin._themeStats) !== statsBefore
       ) {
         this.render({ refresh: false });
       }
