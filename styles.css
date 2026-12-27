@@ -774,7 +774,12 @@
 
 .dt-filter-pill:hover {
   color: var(--text-normal);
-  background: var(--background-modifier-hover);
+  /* 不透明底色：壁纸 / 玻璃面板下用半透明 hover 会透出下方文字，看起来像按钮变透明 */
+  background: #2b303a;
+}
+
+body.theme-light .dt-filter-pill:hover {
+  background: #e9e2cf;
 }
 
 .dt-filter-pill.is-active {

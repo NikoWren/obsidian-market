@@ -3000,6 +3000,149 @@ class ThemeDetailView extends ItemView {
     });
   }
 
+  // 计算当前主题的展示数据（render 与后台局部刷新共用）
+  collectMeta() {
+    const css = this.app.customCss;
+    const installedInfo =
+      css && css.themes ? css.themes[this.themeName] || null : null;
+    const legacy = !!(css && (css.oldThemes || []).includes(this.themeName));
+    const installed = !!installedInfo || legacy;
+    const active = !!(css && (css.theme || '') === this.themeName);
+    const cachedMarket = Array.isArray(this.plugin._themeMarket)
+      ? this.plugin._themeMarket
+      : null;
+    const statsAll = this.plugin._themeStats || null;
+    const entry = cachedMarket
+      ? cachedMarket.find((item) => item.name === this.themeName) || null
+      : null;
+    const repo = (entry && entry.repo) || this.repoHint || null;
+    const manifest = repo ? this.plugin.getCachedThemeManifest(repo) : null;
+    const stat = statsAll ? statsAll[this.themeName] || null : null;
+    const name = (entry && entry.name) || this.themeName;
+    const author =
+      (entry && entry.author) ||
+      (manifest && manifest.author) ||
+      (installedInfo && installedInfo.author) ||
+      __nw('未知', "Unknown");
+    const authorUrl =
+      (manifest && manifest.authorUrl) ||
+      (installedInfo && installedInfo.authorUrl) ||
+      null;
+    const version =
+      (manifest && manifest.version) ||
+      (installedInfo && installedInfo.version) ||
+      null;
+    const installedVersion =
+      installedInfo && installedInfo.version ? installedInfo.version : null;
+    const downloads = stat
+      ? stat.download != null
+        ? stat.download
+        : stat.downloads
+      : 0;
+    const updated = stat ? formatUpdated(stat.updated) : '';
+    return {
+      name,
+      active,
+      installed,
+      version,
+      installedVersion,
+      author,
+      authorUrl,
+      repo,
+      downloads,
+      updated
+    };
+  }
+
+  fillTitleMeta(titleWrap, meta) {
+    titleWrap.empty();
+    titleWrap.createDiv({ cls: 'dt-detail-title', text: meta.name });
+    if (meta.active) {
+      titleWrap.createSpan({ cls: 'dt-badge', text: __nw('使用中', "In use") });
+    } else if (meta.installed) {
+      titleWrap.createSpan({ cls: 'dt-badge', text: __nw('已安装', "Installed") });
+    } else if (meta.version) {
+      titleWrap.createSpan({ cls: 'dt-detail-version', text: 'v' + meta.version });
+    }
+  }
+
+  fillInfo(info, meta) {
+    info.empty();
+    if (meta.downloads) {
+      const downloadsEl = info.createDiv({ cls: 'dt-detail-downloads' });
+      const iconEl = downloadsEl.createDiv({ cls: 'dt-detail-download-icon' });
+      setIcon(iconEl, 'download-cloud');
+      downloadsEl.createSpan({
+        cls: 'dt-detail-download-text',
+        text: formatDownloads(meta.downloads)
+      });
+    }
+    info.createDiv({
+      cls: 'dt-detail-line',
+      text:
+        __nw('版本：', "Version: ") +
+        (meta.version || __nw('未知', "Unknown")) +
+        (meta.installedVersion
+          ? __nw('（当前已安装版本：', " (currently installed: ") +
+            meta.installedVersion +
+            __nw('）', ")")
+          : '')
+    });
+    const authorLine = info.createDiv({ cls: 'dt-detail-line' });
+    authorLine.createSpan({ text: __nw('作者：', "Author: ") });
+    if (meta.authorUrl && meta.author !== __nw('未知', "Unknown")) {
+      authorLine.createEl('a', {
+        cls: 'dt-detail-author-link external-link',
+        text: meta.author,
+        href: meta.authorUrl,
+        attr: { target: '_blank', rel: 'noopener' }
+      });
+    } else {
+      authorLine.createSpan({ text: meta.author });
+    }
+    const repoEl = info.createDiv({ cls: 'dt-detail-line dt-detail-repo' });
+    if (meta.repo) {
+      this.renderRepoLink(repoEl, meta.repo);
+    } else {
+      repoEl.setText(
+        __nw('GitHub 仓库地址：未找到', "GitHub repository: not found")
+      );
+    }
+    if (meta.updated) {
+      const updatedEl = info.createDiv({ cls: 'dt-detail-line dt-detail-updated' });
+      updatedEl.createSpan({ text: __nw('上次更新：', "Last updated: ") });
+      if (meta.repo) {
+        updatedEl.createEl('a', {
+          cls: 'dt-detail-updated-link external-link',
+          text: meta.updated,
+          href: 'https://github.com/' + meta.repo + '/releases/latest',
+          attr: { target: '_blank', rel: 'noopener' }
+        });
+      } else {
+        updatedEl.createSpan({ text: meta.updated });
+      }
+    }
+  }
+
+  // 后台刷新后只局部更新标题与信息区，不重建整页，避免详情页闪烁
+  updateMeta() {
+    const meta = this.collectMeta();
+    const prev = this._metaState || {};
+    if (
+      !!meta.installed !== !!prev.installed ||
+      !!meta.active !== !!prev.active
+    ) {
+      // 安装 / 启用状态变化会影响操作按钮，才整页重绘
+      this.render({ refresh: false });
+      return;
+    }
+    this._metaState = { installed: meta.installed, active: meta.active };
+    const titleWrap = this.contentEl.querySelector('.dt-detail-title-wrap');
+    const info = this.contentEl.querySelector('.dt-detail-info');
+    if (titleWrap) this.fillTitleMeta(titleWrap, meta);
+    if (info) this.fillInfo(info, meta);
+  }
+
   async render(options) {
     const refresh = !options || options.refresh !== false;
     const autoRefresh = !!(options && options.refresh === false);
@@ -3103,68 +3246,24 @@ class ThemeDetailView extends ItemView {
 
     const header = root.createDiv({ cls: 'dt-detail-header' });
     const titleWrap = header.createDiv({ cls: 'dt-detail-title-wrap' });
-    titleWrap.createDiv({ cls: 'dt-detail-title', text: name });
-    if (active) {
-      titleWrap.createSpan({ cls: 'dt-badge', text: __nw('使用中', "In use") });
-    } else if (installed) {
-      titleWrap.createSpan({ cls: 'dt-badge', text: __nw('已安装', "Installed") });
-    } else if (version) {
-      titleWrap.createSpan({ cls: 'dt-detail-version', text: 'v' + version });
-    }
+    const meta = {
+      name,
+      active,
+      installed,
+      version,
+      installedVersion,
+      author,
+      authorUrl,
+      repo,
+      downloads,
+      updated
+    };
+    // 记录安装 / 启用状态：后台刷新时状态未变只局部更新信息区
+    this._metaState = { installed, active };
+    this.fillTitleMeta(titleWrap, meta);
 
     const info = root.createDiv({ cls: 'dt-detail-info' });
-
-    if (downloads) {
-      const downloadsEl = info.createDiv({ cls: 'dt-detail-downloads' });
-      const iconEl = downloadsEl.createDiv({ cls: 'dt-detail-download-icon' });
-      setIcon(iconEl, 'download-cloud');
-      downloadsEl.createSpan({
-        cls: 'dt-detail-download-text',
-        text: formatDownloads(downloads)
-      });
-    }
-
-    info.createDiv({
-      cls: 'dt-detail-line',
-      text:
-        __nw('版本：', "Version: ") +
-        (version || __nw('未知', "Unknown")) +
-        (installedVersion ? __nw('（当前已安装版本：', " (currently installed: ") + installedVersion + __nw('）', ")") : '')
-    });
-    const authorLine = info.createDiv({ cls: 'dt-detail-line' });
-    authorLine.createSpan({ text: __nw('作者：', "Author: ") });
-    if (authorUrl && author !== __nw('未知', "Unknown")) {
-      authorLine.createEl('a', {
-        cls: 'dt-detail-author-link external-link',
-        text: author,
-        href: authorUrl,
-        attr: { target: '_blank', rel: 'noopener' }
-      });
-    } else {
-      authorLine.createSpan({ text: author });
-    }
-
-    const repoEl = info.createDiv({ cls: 'dt-detail-line dt-detail-repo' });
-    if (repo) {
-      this.renderRepoLink(repoEl, repo);
-    } else {
-      repoEl.setText(__nw('GitHub 仓库地址：未找到', "GitHub repository: not found"));
-    }
-
-    if (updated) {
-      const updatedEl = info.createDiv({ cls: 'dt-detail-line dt-detail-updated' });
-      updatedEl.createSpan({ text: __nw('上次更新：', "Last updated: ") });
-      if (repo) {
-        updatedEl.createEl('a', {
-          cls: 'dt-detail-updated-link external-link',
-          text: updated,
-          href: 'https://github.com/' + repo + '/releases/latest',
-          attr: { target: '_blank', rel: 'noopener' }
-        });
-      } else {
-        updatedEl.createSpan({ text: updated });
-      }
-    }
+    this.fillInfo(info, meta);
 
     const actions = root.createDiv({ cls: 'dt-detail-actions' });
 
@@ -3294,7 +3393,8 @@ class ThemeDetailView extends ItemView {
         if (stillHere()) {
           const manifest = this.plugin.getCachedThemeManifest(repo);
           if (stableStringify([beforeEntry || null, manifest || null]) !== before) {
-            this.render({ refresh: false });
+            // 数据变化只局部更新信息区，不重建整页（避免闪烁）
+            this.updateMeta();
             return;
           }
         }
@@ -3324,13 +3424,13 @@ class ThemeDetailView extends ItemView {
         if (!stillHere()) return;
       }
       const manifest = repo ? this.plugin.getCachedThemeManifest(repo) : null;
-      // 只比较内容：列表 / 统计数据内容未变时不重绘
+      // 只比较内容：列表 / 统计数据内容未变时不重绘；有变化也只局部更新
       if (
         stableStringify([entry || null, manifest || null]) !== before ||
         stableStringify(this.plugin._themeMarket) !== marketBefore ||
         stableStringify(this.plugin._themeStats) !== statsBefore
       ) {
-        this.render({ refresh: false });
+        this.updateMeta();
       }
     } finally {
       if (this._refreshingLatest === themeName) this._refreshingLatest = null;
