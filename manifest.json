@@ -1,0 +1,10 @@
+{
+  "id": "market",
+  "name": "Market",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Standalone plugin and theme markets for Obsidian: browse, search, install, preview, and manage community plugins and themes from the sidebar.",
+  "author": "Niko Wren",
+  "authorUrl": "https://github.com/NikoWren",
+  "isDesktopOnly": false
+}

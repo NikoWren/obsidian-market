@@ -1,0 +1,7 @@
+# Local plugin data
+data.json
+.hotreload
+
+# OS / editor
+.DS_Store
+Thumbs.db
