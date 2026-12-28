@@ -38,6 +38,19 @@ const MARKET_STATS_URL =
 const THEME_MARKET_URL =
   'https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-css-themes.json';
 const THEME_STATS_URL = 'https://releases.obsidian.md/stats/theme';
+// The official community search index is the only public source that exposes
+// theme publish / last-release timestamps; the raw theme list and theme stats
+// only carry names and download counts.
+const COMMUNITY_SEARCH_URL =
+  'https://community.obsidian.md/api/search/collections/entries/documents/search';
+const COMMUNITY_SEARCH_KEY =
+  'bDdYbXM2V2VWU2dOV2pwUHhSSHFwck9oVVMwQURrUkZ0K1NITGZob09Jcz1ONzRVeyJmaWx0ZXJfYnkiOiJpc19kaXJlY3RvcnlfZWxpZ2libGU6PXRydWUifQ==';
+
+function parseCommunityTime(value) {
+  if (!value) return 0;
+  const time = Date.parse(String(value).replace(' ', 'T') + 'Z');
+  return Number.isFinite(time) ? time : 0;
+}
 
 // Market data is only re-fetched when the user presses Refresh: everything
 // fetched in the meantime (lists, stats, manifests) is reused as-is so
@@ -392,6 +405,8 @@ class MarketPlugin extends Plugin {
     this._themeMarketPromise = null;
     this._themeStats = null;
     this._themeStatsPromise = null;
+    this._themeMeta = null;
+    this._themeMetaPromise = null;
     this._themeManifests = new Map();
     this._themeManifestPromises = new Map();
 
@@ -835,6 +850,8 @@ class MarketPlugin extends Plugin {
     this._marketManifestPromises.clear();
     this._themeManifests.clear();
     this._themeManifestPromises.clear();
+    this._themeMeta = null;
+    this._themeMetaPromise = null;
   }
 
   // Cache-first: data is fetched once and kept until the user presses
@@ -1007,6 +1024,70 @@ class MarketPlugin extends Plugin {
 
   getCachedThemeManifest(repo) {
     return (this._themeManifests && this._themeManifests.get(repo)) || null;
+  }
+
+  async getThemeMeta(force) {
+    if (this._themeMeta && !force) return this._themeMeta;
+    if (this._themeMetaPromise) return this._themeMetaPromise;
+
+    this._themeMetaPromise = (async () => {
+      const fetchPage = async (page) => {
+        const params = new URLSearchParams({
+          q: '*',
+          query_by: 'name,authors,short_desc',
+          per_page: '250',
+          page: String(page),
+          filter_by: 'type:=theme',
+          sort_by: 'latest_release_at(missing_values: last):desc,sort_id:asc'
+        });
+        const res = await requestUrl({
+          url: cacheBust(`${COMMUNITY_SEARCH_URL}?${params.toString()}`),
+          headers: {
+            'X-TYPESENSE-API-KEY': COMMUNITY_SEARCH_KEY,
+            'Cache-Control': 'no-cache',
+            Pragma: 'no-cache'
+          }
+        });
+        const data = JSON.parse(res.text);
+        if (!data || !Array.isArray(data.hits)) {
+          throw new Error(__nw('主题元数据格式不正确。', 'Invalid theme metadata format.'));
+        }
+        return data;
+      };
+
+      const first = await fetchPage(1);
+      const total = Number(first.found) || first.hits.length;
+      const pageCount = Math.max(1, Math.ceil(total / 250));
+      const rest = await Promise.all(
+        Array.from({ length: pageCount - 1 }, (_, i) => fetchPage(i + 2))
+      );
+
+      const map = {};
+      for (const page of [first, ...rest]) {
+        for (const hit of page.hits) {
+          const doc = hit && hit.document;
+          if (!doc || !doc.name) continue;
+          map[String(doc.name).toLowerCase()] = {
+            updated: parseCommunityTime(doc.latest_release_at),
+            published: parseCommunityTime(doc.created_at)
+          };
+        }
+      }
+      this._themeMeta = map;
+      return map;
+    })();
+
+    try {
+      return await this._themeMetaPromise;
+    } catch (e) {
+      if (this._themeMeta) {
+        console.warn('[Market] theme metadata refresh failed, using cached data', e);
+        return this._themeMeta;
+      }
+      throw e;
+    } finally {
+      this._themeMetaPromise = null;
+    }
   }
 
   async fetchThemeManifest(repo, force) {
@@ -1366,6 +1447,8 @@ class MarketView extends ItemView {
     this.themeMarketData = null;
     this.themeStats = null;
     this.themeStatsState = 'idle';
+    this.themeMeta = null;
+    this.themeMetaState = 'idle';
     this.themeMarketError = '';
     this.searchInput = null;
     this.listEl = null;
@@ -1671,6 +1754,8 @@ class MarketView extends ItemView {
       this.themeMarketData = null;
       this.themeMarketState = 'idle';
       this.themeStatsState = 'idle';
+      this.themeMeta = null;
+      this.themeMetaState = 'idle';
       await this.renderList(true, true);
       return;
     }
@@ -1723,19 +1808,24 @@ class MarketView extends ItemView {
 
 
   compareByName(a, b) {
-    return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN');
+    return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN', {
+      numeric: true,
+      sensitivity: 'base'
+    });
   }
 
   sortPluginEntries(entries, sort) {
     const stats = this.marketStats || {};
     const items = entries.slice();
+    const order = new Map((this.marketData || []).map((entry, index) => [entry.id, index]));
+    const getRank = (entry) => (order.has(entry.id) ? order.get(entry.id) : -1);
 
     if (sort === 'name') {
       items.sort((a, b) => this.compareByName(a, b));
       return items;
     }
 
-    if (sort === 'updated' || sort === 'published') {
+    if (sort === 'updated') {
       items.sort((a, b) => {
         const aStat = stats[a.id];
         const bStat = stats[b.id];
@@ -1743,6 +1833,13 @@ class MarketView extends ItemView {
         const bTime = (bStat && bStat.updated) || 0;
         return bTime - aTime || this.compareByName(a, b);
       });
+      return items;
+    }
+
+    if (sort === 'published') {
+      // community-plugins.json is appended in publication order, so a larger
+      // index means a newer plugin.
+      items.sort((a, b) => getRank(b) - getRank(a) || this.compareByName(a, b));
       return items;
     }
 
@@ -1758,8 +1855,20 @@ class MarketView extends ItemView {
 
   sortThemeEntries(entries, sort) {
     const stats = this.themeStats || {};
+    const meta = this.themeMeta || {};
     const items = entries.slice();
+    const order = new Map(
+      (this.themeMarketData || []).map((entry, index) => [
+        String(entry.name || '').toLowerCase(),
+        index
+      ])
+    );
     const getStat = (entry) => stats[entry.name] || null;
+    const getMeta = (entry) => meta[String(entry.name || '').toLowerCase()] || null;
+    const getRank = (entry) => {
+      const key = String(entry.name || '').toLowerCase();
+      return order.has(key) ? order.get(key) : -1;
+    };
     const getDownloads = (entry) => {
       const stat = getStat(entry);
       if (!stat) return 0;
@@ -1767,7 +1876,12 @@ class MarketView extends ItemView {
     };
     const getUpdated = (entry) => {
       const stat = getStat(entry);
-      return (stat && stat.updated) || 0;
+      const info = getMeta(entry);
+      return (stat && stat.updated) || (info && info.updated) || 0;
+    };
+    const getPublished = (entry) => {
+      const info = getMeta(entry);
+      return (info && info.published) || 0;
     };
 
     if (sort === 'name') {
@@ -1775,11 +1889,27 @@ class MarketView extends ItemView {
       return items;
     }
 
-    if (sort === 'updated' || sort === 'published') {
-      items.sort(
-        (a, b) =>
-          getUpdated(b) - getUpdated(a) || this.compareByName(a, b)
-      );
+    if (sort === 'updated') {
+      if (items.some((entry) => getUpdated(entry) > 0)) {
+        items.sort(
+          (a, b) =>
+            getUpdated(b) - getUpdated(a) || this.compareByName(a, b)
+        );
+      } else {
+        items.sort((a, b) => getRank(b) - getRank(a) || this.compareByName(a, b));
+      }
+      return items;
+    }
+
+    if (sort === 'published') {
+      if (items.some((entry) => getPublished(entry) > 0)) {
+        items.sort(
+          (a, b) =>
+            getPublished(b) - getPublished(a) || this.compareByName(a, b)
+        );
+      } else {
+        items.sort((a, b) => getRank(b) - getRank(a) || this.compareByName(a, b));
+      }
       return items;
     }
 
@@ -2147,6 +2277,27 @@ class MarketView extends ItemView {
       await statsPromise;
       if (this.mode !== 'theme-market') return;
       this.listEl.empty();
+    }
+
+    if (this.themeMarketSort === 'updated' || this.themeMarketSort === 'published') {
+      if (this.themeMetaState === 'idle' || force) {
+        if (force) this.themeMeta = null;
+        this.themeMetaState = 'loading';
+        this.listEl.empty();
+        this.listEl.createDiv({
+          cls: 'dt-loading',
+          text: __nw('正在获取主题市场数据…', "Fetching theme market data…")
+        });
+        try {
+          this.themeMeta = await this.plugin.getThemeMeta(force);
+          this.themeMetaState = 'ready';
+        } catch (e) {
+          this.themeMeta = null;
+          this.themeMetaState = 'error';
+        }
+        if (this.mode !== 'theme-market') return;
+        this.listEl.empty();
+      }
     }
 
     const q = this.query.trim().toLowerCase();
