@@ -1494,7 +1494,7 @@ class MarketView extends ItemView {
 
   onTabDragEnd() {
     this._draggedTab = null;
-    this.contentEl.querySelectorAll('.dt-tab').forEach((el) => {
+    this.contentEl.querySelectorAll('.dt-tabs > .setting-group-filter').forEach((el) => {
       el.removeClass('is-dragging');
       el.removeClass('is-drop-before');
       el.removeClass('is-drop-after');
@@ -1623,13 +1623,19 @@ class MarketView extends ItemView {
     const tabDefs = this.getOrderedTabs();
 
     for (const [id, label] of tabDefs) {
-      const tab = tabs.createEl('button', {
-        cls: 'dt-tab' + (this.mode === id ? ' is-active' : ''),
-        attr: { type: 'button' },
+      const tab = tabs.createDiv({
+        cls: 'setting-group-filter' + (this.mode === id ? ' is-active' : ''),
+        attr: { tabIndex: 0, role: 'button' },
         text: label
       });
       tab.draggable = true;
       tab.addEventListener('click', () => this.setMode(id));
+      tab.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          this.setMode(id);
+        }
+      });
       tab.addEventListener('dragstart', (event) =>
         this.onTabDragStart(event, id, tab)
       );

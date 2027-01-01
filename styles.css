@@ -25,25 +25,6 @@
   min-width: 0;
 }
 
-.dt-tab {
-  border: 1px solid var(--background-modifier-border);
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-  font-weight: 400;
-  padding: 4px 12px;
-  height: auto;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.dt-tab:hover {
-  background: var(--background-modifier-hover);
-  color: var(--text-normal);
-}
-
 .dt-toolbar-actions {
   display: flex;
   align-items: center;
@@ -943,16 +924,16 @@ body.theme-light .dt-filter-pill:hover {
 }
 
 /* Draggable tab bar */
-.dt-tab {
+.dt-tabs > .setting-group-filter {
   position: relative;
 }
 
-.dt-tab.is-dragging {
+.dt-tabs > .setting-group-filter.is-dragging {
   opacity: 0.45;
 }
 
-.dt-tab.is-drop-before::before,
-.dt-tab.is-drop-after::after {
+.dt-tabs > .setting-group-filter.is-drop-before::before,
+.dt-tabs > .setting-group-filter.is-drop-after::after {
   content: '';
   position: absolute;
   top: 2px;
@@ -964,10 +945,10 @@ body.theme-light .dt-filter-pill:hover {
   pointer-events: none;
 }
 
-.dt-tab.is-drop-before::before {
+.dt-tabs > .setting-group-filter.is-drop-before::before {
   left: -2px;
 }
 
-.dt-tab.is-drop-after::after {
+.dt-tabs > .setting-group-filter.is-drop-after::after {
   right: -2px;
 }
